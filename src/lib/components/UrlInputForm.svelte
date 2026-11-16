@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import { slide } from 'svelte/transition';
   import {
     setValidationMessage,
     clearValidationMessage,
@@ -8,6 +9,7 @@
   } from '$lib/utils/input-validation';
   import { toastError } from '$lib/utils/toast.util';
   import { formState } from '$lib/runes/form-state.svelte';
+  import type { SelectedSong } from '$lib/types';
 
   function setInputValidity(event: Event): void {
     const { value } = event.target as HTMLInputElement;
@@ -40,20 +42,32 @@
   method="POST"
   action="?/getMetadataFromTabUrl"
   use:enhance={({ formData }) => {
-    const byLinkUrl = formData.get('url');
+    const byLinkUrl = formData.get('url')?.toString();
     formState.isLoadingMetadata = true;
     return async ({ result, update }) => {
       formState.isLoadingMetadata = false;
-      // @ts-ignore
-      const songMetadata = result?.data || {};
+      const songMetadata =
+        result.type === 'success'
+          ? (result.data as unknown as SelectedSong | undefined)
+          : null;
 
-      if (!songMetadata) {
-        toastError('无法从链接获取曲谱信息 😭');
+      if (!songMetadata || Object.keys(songMetadata).length === 0) {
+        const failureMessage =
+          result.type === 'failure' && typeof result.data?.message === 'string'
+            ? result.data.message
+            : null;
+        if (
+          result.type === 'failure' &&
+          result.data?.code === 'songsterr_blocked'
+        ) {
+          formState.songsterrBlocked = true;
+        }
+        toastError(failureMessage ?? '无法从链接获取曲谱信息 😭');
         console.error('result error', result);
         return;
       }
 
-      formState.selectedSong = { ...songMetadata, byLinkUrl };
+      formState.selectedSong = { ...songMetadata, byLinkUrl, source: 'link' };
       update({ reset: false });
     };
   }}
@@ -76,11 +90,15 @@
     placeholder="https://www.songsterr.com/a/wsa/chon-fluffy-tab-s399673"
     class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 mb-4 text-center"
   />
-  <button
-    disabled={!isValid}
-    class="flex items-center px-4 py-1.5 text-sm font-semibold text-white bg-blue-500 border border-blue-600 rounded shadow hover:bg-blue-600 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-    >下载</button
-  >
+  <!-- Hidden until the input holds a Songsterr link, to keep the first
+       screen uncluttered. -->
+  {#if isValid}
+    <button
+      transition:slide={{ duration: 150 }}
+      class="flex items-center px-4 py-1.5 text-sm font-semibold text-white bg-blue-500 border border-blue-600 rounded shadow hover:bg-blue-600 transition-colors cursor-pointer"
+      >下载</button
+    >
+  {/if}
 </form>
 
 <style>

@@ -1,19 +1,5 @@
-export interface SongsterrDownloadFile {
-  buffer: ArrayBuffer;
-  fileName: string;
-  contentType: string;
-}
-
 export interface MidiDownloadOptions {
   separateTracks: boolean;
-}
-
-export interface SongsterrPartialMetadata {
-  title: string;
-  songId: number;
-  artistId: number;
-  artist: string;
-  byLinkUrl?: string;
 }
 
 export interface SongsterrStateMetaCurrentTrack {
@@ -33,6 +19,19 @@ export interface SongsterrStateMetaCurrent {
   artist: string;
   tracks: SongsterrStateMetaCurrentTrack[];
 }
+
+/*
+ * Everything the browser needs to fetch and convert a tab without asking the
+ * server: the CDN revision coordinates plus display fields.
+ */
+export interface SelectedSong extends SongsterrStateMetaCurrent {
+  artistId?: number;
+  byLinkUrl?: string;
+  /** How the song reached the app; set client-side, for analytics. */
+  source?: SelectedSongSource;
+}
+
+export type SelectedSongSource = 'bookmarklet' | 'link';
 
 export interface SongsterrRevisionAutomationTempoPoint {
   measure: number;
@@ -89,6 +88,8 @@ export interface SongsterrRevisionBeatPayload {
   tuplet?: number;
   tupletStart?: boolean;
   tupletStop?: boolean;
+  /** Grace note style: "beforeBeat" | "onBeat". Must not consume bar duration. */
+  graceNote?: string;
 }
 
 export interface SongsterrRevisionVoicePayload {
@@ -102,7 +103,11 @@ export interface SongsterrRevisionMeasurePayload {
   marker?: string | { text: string; width?: number };
   repeatStart?: boolean;
   repeatCount?: number;
-  alternateEnding?: number;
+  /** Songsterr's actual field name for the total play count ("3x" repeats). */
+  repeat?: number;
+  /** Ending numbers ([1], [2], [1,2]) or a pre-built bitmask. */
+  alternateEnding?: number | number[];
+  doubleBarline?: boolean;
   rest?: boolean;
 }
 

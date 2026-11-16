@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { unzipSync } from 'fflate';
 import { SongsterrToAlphaTabConverter } from './songsterr-to-alphatab.converter';
 import type {
   SongsterrRevisionTrackPayload,
@@ -8,8 +9,13 @@ import type {
 } from '$lib/types';
 import type { SongsterrRevisionTrackInput } from './songsterr-to-alphatab.converter';
 
+// Resolved relative to this file so tests pass from any working directory.
+function fixturePath(path: string): URL {
+  return new URL(`./__fixtures__/${path}`, import.meta.url);
+}
+
 function loadRevision(path: string): SongsterrRevisionTrackPayload {
-  return JSON.parse(readFileSync(path, 'utf-8'));
+  return JSON.parse(readFileSync(fixturePath(path), 'utf-8'));
 }
 
 function makeTrackMeta(
@@ -92,6 +98,34 @@ function readMidiTrackNames(data: Uint8Array): string[] {
   return names;
 }
 
+function readGpif(data: Uint8Array): string {
+  const entries = unzipSync(data);
+  for (const [name, bytes] of Object.entries(entries)) {
+    if (name.endsWith('score.gpif')) {
+      return new TextDecoder().decode(bytes);
+    }
+  }
+  throw new Error('score.gpif not found in GP7 output');
+}
+
+/**
+ * Returns the <Midi> number of the first note whose HarmonicType is `type`
+ * ("Artificial" | "Pinch" | ...). GP7 stores the *fretted* pitch in <Midi> and
+ * derives the sounding pitch from HarmonicFret, so this value must be the
+ * fretted pitch, not the harmonic (sounding) pitch.
+ */
+function harmonicNoteMidi(gpif: string, type: string): number | null {
+  const notes = gpif.match(/<Note\b[\s\S]*?<\/Note>/g) ?? [];
+  for (const note of notes) {
+    if (!note.includes(`<HType>${type}</HType>`)) continue;
+    const m = note.match(
+      /<Property name="Midi"><Number>(\d+)<\/Number><\/Property>/
+    );
+    if (m) return parseInt(m[1], 10);
+  }
+  return null;
+}
+
 describe('SongsterrToAlphaTabConverter', () => {
   describe('full song conversion (song-1)', () => {
     it('exports a gp7 file from multi-track revision payloads', () => {
@@ -99,7 +133,7 @@ describe('SongsterrToAlphaTabConverter', () => {
       const trackMetas: SongsterrStateMetaCurrentTrack[] = [];
 
       for (let i = 0; i <= 8; i++) {
-        const revision = loadRevision(`test-data/song-1/${i}.json`);
+        const revision = loadRevision(`song-1/${i}.json`);
         const meta = makeTrackMeta({
           partId: i,
           instrumentId: revision.instrumentId ?? 27,
@@ -118,7 +152,9 @@ describe('SongsterrToAlphaTabConverter', () => {
       expect(data.length).toBeGreaterThan(0);
       // With our fixes, there should be far fewer warnings than before
       // (no more slide_unsupported for "below"/"downwards", no duration_approximated for tuplets)
-      const slideWarnings = warnings.filter((w) => w.code === 'slide_unsupported');
+      const slideWarnings = warnings.filter(
+        (w) => w.code === 'slide_unsupported'
+      );
       expect(slideWarnings.length).toBe(0);
     });
   });
@@ -157,7 +193,9 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       // Re-import to verify string mapping
       const settings = new (await import('@coderline/alphatab')).Settings();
-      const score = (await import('@coderline/alphatab')).importer.ScoreLoader.loadScoreFromBytes(data, settings);
+      const score = (
+        await import('@coderline/alphatab')
+      ).importer.ScoreLoader.loadScoreFromBytes(data, settings);
       const beat = score.tracks[0].staves[0].bars[0].voices[0].beats[0];
       // Songsterr string 0 → alphaTab string 6 (numStrings - 0 = 6)
       const highENote = beat.notes.find((n: { fret: number }) => n.fret === 5);
@@ -325,7 +363,9 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       const { data, warnings } = convertSingle(revision);
       expect(data.length).toBeGreaterThan(0);
-      expect(warnings.filter((w) => w.code === 'slide_unsupported').length).toBe(0);
+      expect(
+        warnings.filter((w) => w.code === 'slide_unsupported').length
+      ).toBe(0);
     });
 
     it('maps "downwards" slide correctly', () => {
@@ -350,7 +390,9 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       const { data, warnings } = convertSingle(revision);
       expect(data.length).toBeGreaterThan(0);
-      expect(warnings.filter((w) => w.code === 'slide_unsupported').length).toBe(0);
+      expect(
+        warnings.filter((w) => w.code === 'slide_unsupported').length
+      ).toBe(0);
     });
   });
 
@@ -384,6 +426,13 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       const { data } = convertSingle(revision);
       expect(data.length).toBeGreaterThan(0);
+
+      // GP7 <Midi> must carry the *fretted* pitch (open G3=55 + fret 9 = 64),
+      // not the sounding harmonic pitch (64 + 24 = 88). Otherwise readers
+      // apply the harmonic offset twice.
+      const gpif = readGpif(data);
+      expect(harmonicNoteMidi(gpif, 'Artificial')).toBe(64);
+      expect(gpif).toContain('<HFret>5</HFret>');
     });
 
     it('maps pinch harmonics', () => {
@@ -415,6 +464,12 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       const { data } = convertSingle(revision);
       expect(data.length).toBeGreaterThan(0);
+
+      // fretted pitch: open low E (40) + fret 3 = 43; the pinch harmonic
+      // sounds 24 semitones higher (67), which must NOT leak into <Midi>.
+      const gpif = readGpif(data);
+      expect(harmonicNoteMidi(gpif, 'Pinch')).toBe(43);
+      expect(gpif).toContain('<HFret>24</HFret>');
     });
   });
 
@@ -914,15 +969,21 @@ describe('SongsterrToAlphaTabConverter', () => {
       });
 
       const settings = new alphaTabModule.Settings();
-      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(data, settings);
+      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(
+        data,
+        settings
+      );
 
       const channels = score.tracks.map(
-        (t: { playbackInfo: { primaryChannel: number } }) => t.playbackInfo.primaryChannel
+        (t: { playbackInfo: { primaryChannel: number } }) =>
+          t.playbackInfo.primaryChannel
       );
       // Drum track should be on channel 9
       expect(channels[5]).toBe(9);
       // No two non-drum tracks share a channel
-      const nonDrumChannels = channels.filter((_: number, i: number) => i !== 5);
+      const nonDrumChannels = channels.filter(
+        (_: number, i: number) => i !== 5
+      );
       expect(new Set(nonDrumChannels).size).toBe(nonDrumChannels.length);
       // No non-drum track uses channel 9
       expect(nonDrumChannels).not.toContain(9);
@@ -960,12 +1021,15 @@ describe('SongsterrToAlphaTabConverter', () => {
       ];
 
       const converter = new SongsterrToAlphaTabConverter();
-      const { data } = converter.toMidi({
-        meta: makeMeta(trackMetas),
-        revisions
-      }, {
-        separateTracks: true
-      });
+      const { data } = converter.toMidi(
+        {
+          meta: makeMeta(trackMetas),
+          revisions
+        },
+        {
+          separateTracks: true
+        }
+      );
 
       const header = readMidiHeader(data);
       expect(header.format).toBe(1);
@@ -1021,7 +1085,7 @@ describe('SongsterrToAlphaTabConverter', () => {
                   {
                     notes: [
                       { fret: 36, string: 0 }, // kick
-                      { fret: 38, string: 1 }  // snare
+                      { fret: 38, string: 1 } // snare
                     ],
                     duration: [1, 4],
                     type: 4
@@ -1047,15 +1111,20 @@ describe('SongsterrToAlphaTabConverter', () => {
       });
 
       const settings = new alphaTabModule.Settings();
-      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(data, settings);
+      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(
+        data,
+        settings
+      );
 
       const beat = score.tracks[0].staves[0].bars[0].voices[0].beats[0];
       // After round-trip, verify the articulations resolve to correct drum sounds
       const rTrack = score.tracks[0];
-      const articulations = beat.notes.map((n: { percussionArticulation: number }) => {
-        const art = rTrack.percussionArticulations[n.percussionArticulation];
-        return art?.outputMidiNumber;
-      });
+      const articulations = beat.notes.map(
+        (n: { percussionArticulation: number }) => {
+          const art = rTrack.percussionArticulations[n.percussionArticulation];
+          return art?.outputMidiNumber;
+        }
+      );
       expect(articulations).toContain(36); // kick (MIDI 36)
       expect(articulations).toContain(38); // snare (MIDI 38)
     });
@@ -1074,14 +1143,14 @@ describe('SongsterrToAlphaTabConverter', () => {
                     notes: [
                       { fret: 42, string: 0 }, // hi-hat closed
                       { fret: 38, string: 1 }, // snare
-                      { fret: 36, string: 2 }  // kick
+                      { fret: 36, string: 2 } // kick
                     ],
                     duration: [1, 4],
                     type: 4
                   },
                   {
                     notes: [
-                      { fret: 42, string: 0 }  // hi-hat closed only
+                      { fret: 42, string: 0 } // hi-hat closed only
                     ],
                     duration: [1, 4],
                     type: 4
@@ -1089,14 +1158,14 @@ describe('SongsterrToAlphaTabConverter', () => {
                   {
                     notes: [
                       { fret: 42, string: 0 }, // hi-hat closed
-                      { fret: 38, string: 1 }  // snare
+                      { fret: 38, string: 1 } // snare
                     ],
                     duration: [1, 4],
                     type: 4
                   },
                   {
                     notes: [
-                      { fret: 42, string: 0 }  // hi-hat closed only
+                      { fret: 42, string: 0 } // hi-hat closed only
                     ],
                     duration: [1, 4],
                     type: 4
@@ -1122,19 +1191,24 @@ describe('SongsterrToAlphaTabConverter', () => {
       });
 
       const settings = new alphaTabModule.Settings();
-      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(data, settings);
+      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(
+        data,
+        settings
+      );
 
       // Count total input notes
       const inputBeats = revision.measures[0]?.voices?.[0]?.beats ?? [];
       const inputNotes = inputBeats.reduce(
-        (sum, b) => sum + (b.notes?.length ?? 0), 0
+        (sum, b) => sum + (b.notes?.length ?? 0),
+        0
       );
       expect(inputNotes).toBe(7);
 
       // Count total output notes after round-trip
       const beats = score.tracks[0].staves[0].bars[0].voices[0].beats;
       const outputNotes = beats.reduce(
-        (sum: number, b: { notes: unknown[] }) => sum + b.notes.length, 0
+        (sum: number, b: { notes: unknown[] }) => sum + b.notes.length,
+        0
       );
       expect(outputNotes).toBe(inputNotes);
     });
@@ -1150,9 +1224,8 @@ describe('SongsterrToAlphaTabConverter', () => {
       // every test above this one) hid it. Reset the module registry to get a
       // genuinely cold converter, as a fresh serverless invocation would.
       vi.resetModules();
-      const { SongsterrToAlphaTabConverter: ColdConverter } = await import(
-        './songsterr-to-alphatab.converter'
-      );
+      const { SongsterrToAlphaTabConverter: ColdConverter } =
+        await import('./songsterr-to-alphatab.converter');
       const alphaTabModule = await import('@coderline/alphatab');
 
       const beat = (frets: number[]) => ({
@@ -1161,7 +1234,16 @@ describe('SongsterrToAlphaTabConverter', () => {
         type: 4
       });
       const measure = {
-        voices: [{ beats: [beat([42, 36]), beat([42, 38]), beat([42, 36]), beat([42, 38])] }],
+        voices: [
+          {
+            beats: [
+              beat([42, 36]),
+              beat([42, 38]),
+              beat([42, 36]),
+              beat([42, 38])
+            ]
+          }
+        ],
         signature: [4, 4] as [number, number]
       };
       const revision: SongsterrRevisionTrackPayload = {
@@ -1181,7 +1263,10 @@ describe('SongsterrToAlphaTabConverter', () => {
       });
 
       const settings = new alphaTabModule.Settings();
-      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(data, settings);
+      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(
+        data,
+        settings
+      );
       const staff = score.tracks[0].staves[0];
 
       expect(staff.bars).toHaveLength(2);
@@ -1192,8 +1277,9 @@ describe('SongsterrToAlphaTabConverter', () => {
         expect(bar.voices[0].beats).toHaveLength(4);
       }
 
-      const notes = staff.bars.flatMap((b: { voices: { beats: { notes: unknown[] }[] }[] }) =>
-        b.voices[0].beats.flatMap((bt) => bt.notes)
+      const notes = staff.bars.flatMap(
+        (b: { voices: { beats: { notes: unknown[] }[] }[] }) =>
+          b.voices[0].beats.flatMap((bt) => bt.notes)
       ) as { percussionArticulation: number }[];
       expect(notes).toHaveLength(16);
 
@@ -1201,9 +1287,92 @@ describe('SongsterrToAlphaTabConverter', () => {
       expect(notes.every((n) => n.percussionArticulation >= 0)).toBe(true);
 
       const midi = notes.map(
-        (n) => score.tracks[0].percussionArticulations[n.percussionArticulation]?.outputMidiNumber
+        (n) =>
+          score.tracks[0].percussionArticulations[n.percussionArticulation]
+            ?.outputMidiNumber
       );
       expect(new Set(midi)).toEqual(new Set([42, 36, 38]));
+    });
+
+    it('writes Fret/Midi properties on percussion notes (required for Guitar Pro to place them)', () => {
+      // alphaTab's Gp7Exporter writes <Fret>/<Midi> only for stringed notes, so
+      // drum tracks exported straight from it open as EMPTY in Guitar Pro. The
+      // converter patches those properties back in after export.
+      const revision: SongsterrRevisionTrackPayload = {
+        instrumentId: 1024,
+        measures: [
+          {
+            voices: [
+              {
+                beats: [
+                  {
+                    notes: [
+                      { fret: 36, string: 0 }, // kick
+                      { fret: 38, string: 1 }, // snare
+                      { fret: 42, string: 2 } // hi-hat
+                    ],
+                    duration: [1, 4],
+                    type: 4
+                  }
+                ]
+              }
+            ],
+            signature: [4, 4]
+          }
+        ]
+      };
+
+      const meta = makeTrackMeta({
+        instrumentId: 1024,
+        isDrums: true,
+        title: 'Drums',
+        tuning: []
+      });
+      const { data } = new SongsterrToAlphaTabConverter().toGp7({
+        meta: makeMeta([meta]),
+        revisions: [{ trackMeta: meta, revision }]
+      });
+
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+
+      // articulation index → output MIDI number, from the drum kit
+      const articulationMidi: number[] = [];
+      for (const kit of gpif.matchAll(
+        /<InstrumentSet>(.*?)<\/InstrumentSet>/gs
+      )) {
+        if (!kit[1].includes('<Type>drumKit</Type>')) continue;
+        for (const art of kit[1].matchAll(
+          /<Articulation>.*?<\/Articulation>/gs
+        )) {
+          const m = art[0].match(/<OutputMidiNumber>(\d+)<\/OutputMidiNumber>/);
+          if (m) articulationMidi.push(parseInt(m[1], 10));
+        }
+        break;
+      }
+      expect(articulationMidi).toContain(36);
+      expect(articulationMidi).toContain(38);
+      expect(articulationMidi).toContain(42);
+
+      // Every percussion note must carry Fret/Midi equal to its drum sound
+      let percussionNotes = 0;
+      for (const note of gpif.matchAll(/<Note\b.*?<\/Note>/gs)) {
+        if (note[0].includes('<Property name="String">')) continue;
+        const art = note[0].match(
+          /<InstrumentArticulation>(\d+)<\/InstrumentArticulation>/
+        );
+        if (!art) continue;
+        percussionNotes++;
+        const midi = articulationMidi[parseInt(art[1], 10)];
+        expect(note[0]).toContain(
+          `<Property name="Fret"><Fret>${midi}</Fret></Property>`
+        );
+        expect(note[0]).toContain(
+          `<Property name="Midi"><Number>${midi}</Number></Property>`
+        );
+      }
+      expect(percussionNotes).toBe(3);
     });
   });
 
@@ -1264,7 +1433,7 @@ describe('SongsterrToAlphaTabConverter', () => {
       const trackMetas: SongsterrStateMetaCurrentTrack[] = [];
 
       for (let i = 0; i <= 10; i++) {
-        const content = readFileSync(`test-data/song-3/${i}.json`, 'utf-8');
+        const content = readFileSync(fixturePath(`song-3/${i}.json`), 'utf-8');
         if (!content.trim()) continue; // skip empty files
         const revision: SongsterrRevisionTrackPayload = JSON.parse(content);
         const meta = makeTrackMeta({
@@ -1315,6 +1484,240 @@ describe('SongsterrToAlphaTabConverter', () => {
 
       const { data } = convertSingle(revision);
       expect(data.length).toBeGreaterThan(0);
+    });
+  });
+  describe('bar repeats and alternate endings', () => {
+    function quarterBeat() {
+      return {
+        notes: [{ fret: 3, string: 4 }],
+        duration: [1, 4] as [number, number],
+        type: 4
+      };
+    }
+
+    it('maps Songsterr `repeat` (play count) to the GPIF repeat end', () => {
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            repeatStart: true
+          },
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            repeatStart: true,
+            repeat: 3
+          },
+          { voices: [{ beats: [quarterBeat()] }], signature: [4, 4], repeat: 2 }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+      const masterBars = gpif.match(/<MasterBar>[\s\S]*?<\/MasterBar>/g) || [];
+
+      // Measure 2 (index 1): repeatStart + repeat:3 -> start & end, count 3
+      expect(masterBars[1]).toContain('start="true"');
+      expect(masterBars[1]).toContain('end="true"');
+      expect(masterBars[1]).toContain('count="3"');
+      // Measure 3 (index 2): repeat:2 -> end with count 2
+      expect(masterBars[2]).toContain('end="true"');
+      expect(masterBars[2]).toContain('count="2"');
+    });
+
+    it('maps array `alternateEnding` to a volta bitmask', () => {
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            repeatStart: true
+          },
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            repeat: 2,
+            alternateEnding: [1]
+          },
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            alternateEnding: [2]
+          },
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            alternateEnding: [1, 2]
+          }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+      const masterBars = gpif.match(/<MasterBar>[\s\S]*?<\/MasterBar>/g) || [];
+
+      const endings = masterBars.map((bar) => {
+        const m = bar.match(/<AlternateEndings>([\d ]+)<\/AlternateEndings>/);
+        // GPIF lists ending numbers space-separated ("1", "2", "1 2")
+        return m ? m[1].trim().split(/\s+/).map(Number) : [];
+      });
+      // [1] -> ending 1; [2] -> ending 2; [1,2] -> endings 1 and 2
+      expect(endings[1]).toEqual([1]);
+      expect(endings[2]).toEqual([2]);
+      expect(endings[3]).toEqual([1, 2]);
+    });
+
+    it('maps `doubleBarline` to a double bar', () => {
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          { voices: [{ beats: [quarterBeat()] }], signature: [4, 4] },
+          {
+            voices: [{ beats: [quarterBeat()] }],
+            signature: [4, 4],
+            doubleBarline: true
+          }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+      const masterBars = gpif.match(/<MasterBar>[\s\S]*?<\/MasterBar>/g) || [];
+      // The double bar shows up in the Bars style flags; just assert it survived
+      // without corrupting the export.
+      expect(masterBars.length).toBe(2);
+      expect(data.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('grace notes', () => {
+    function quarterBeat(fret = 3) {
+      return {
+        notes: [{ fret, string: 4 }],
+        duration: [1, 4] as [number, number],
+        type: 4
+      };
+    }
+
+    function graceBeat(style: 'beforeBeat' | 'onBeat') {
+      return {
+        notes: [{ fret: 5, string: 2 }],
+        duration: [1, 32] as [number, number],
+        type: 32,
+        graceNote: style
+      };
+    }
+
+    it('exports `graceNote` as GPIF GraceNotes', () => {
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          {
+            voices: [
+              {
+                beats: [
+                  graceBeat('beforeBeat'),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat()
+                ]
+              }
+            ],
+            signature: [4, 4]
+          }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+      expect(gpif).toContain('<GraceNotes>BeforeBeat</GraceNotes>');
+    });
+
+    it('maps `onBeat` grace notes as well', () => {
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          {
+            voices: [
+              {
+                beats: [
+                  graceBeat('onBeat'),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat()
+                ]
+              }
+            ],
+            signature: [4, 4]
+          }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const gpif = new TextDecoder().decode(
+        unzipSync(data)['Content/score.gpif']
+      );
+      expect(gpif).toContain('<GraceNotes>OnBeat</GraceNotes>');
+    });
+
+    it('grace notes do not consume bar duration', async () => {
+      const alphaTabModule = await import('@coderline/alphatab');
+
+      const revision: SongsterrRevisionTrackPayload = {
+        measures: [
+          {
+            voices: [
+              {
+                beats: [
+                  graceBeat('beforeBeat'),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat(),
+                  quarterBeat()
+                ]
+              }
+            ],
+            signature: [4, 4]
+          }
+        ]
+      };
+
+      const { data } = convertSingle(revision);
+      const settings = new alphaTabModule.Settings();
+      const score = alphaTabModule.importer.ScoreLoader.loadScoreFromBytes(
+        data,
+        settings
+      );
+
+      // The grace beat must not consume bar duration: the 4 normal quarter
+      // notes alone fill exactly 4/4 (3840 ticks at 960 ticks/quarter).
+      // Without the fix the grace 32nd would be a regular beat and the bar
+      // would sum past its time signature (reported by notation apps as
+      // "incomplete measure", e.g. 99/96).
+      const voice = score.tracks[0].staves[0].bars[0].voices[0];
+      const firstBeat = voice.beats[0];
+      expect(firstBeat.graceType).toBe(
+        alphaTabModule.model.GraceType.BeforeBeat
+      );
+      const normalDuration = voice.beats
+        .filter(
+          (b: { graceType: number }) =>
+            b.graceType === alphaTabModule.model.GraceType.None
+        )
+        .reduce(
+          (sum: number, b: { playbackDuration: number }) =>
+            sum + b.playbackDuration,
+          0
+        );
+      expect(normalDuration).toBe(4 * 960);
     });
   });
 });
