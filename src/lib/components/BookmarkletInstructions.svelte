@@ -18,7 +18,7 @@
     // Clicking it here would only run it on our own page.
     event.preventDefault();
     toast.push(
-      'Drag this button to your bookmarks bar, then click it on a Songsterr tab.'
+      '请把这个按钮拖到书签栏，然后在 Songsterr 曲谱页面上点击它。'
     );
   }
 </script>
@@ -29,9 +29,9 @@
 >
   <summary class="cursor-pointer font-semibold">
     {#if formState.songsterrBlocked}
-      Songsterr is blocking links right now. Use this instead 👇
+      Songsterr 目前屏蔽了链接下载，请改用下面的方法 👇
     {:else}
-      Not working? Use the bookmarklet
+      无法下载？试试书签工具
     {/if}
   </summary>
 
@@ -39,7 +39,7 @@
     class="list-decimal ml-5 mt-3 space-y-2 text-slate-700 dark:text-slate-300"
   >
     <li class="relative">
-      Drag this button to your bookmarks bar:<BookmarkletDragPreview />
+      把这个按钮拖到书签栏：<BookmarkletDragPreview />
       <div class="my-2">
         <a
           {href}
@@ -50,17 +50,16 @@
         >
       </div>
       <span class="text-xs text-slate-500">
-        Don't see a bookmarks bar? Press Ctrl+Shift+B (⌘+Shift+B on Mac).
+        看不到书签栏？按 Ctrl+Shift+B（Mac 上按 ⌘+Shift+B）。
       </span>
     </li>
-    <li>Open any song tab on songsterr.com.</li>
+    <li>在 songsterr.com 上打开任意一首歌的曲谱。</li>
     <li>
-      Click the bookmark. This page opens with the song ready to download.
+      点击这个书签，会自动打开本页面，曲谱已准备好下载。
     </li>
   </ol>
 
   <p class="mt-3 text-xs text-slate-500">
-    The bookmark reads the tab from the Songsterr page you already have open,
-    and the download is built in your browser. Works best in desktop browsers.
+    书签会从你已打开的 Songsterr 页面读取曲谱，并在浏览器中直接生成下载文件。建议使用电脑浏览器。
   </p>
 </details>

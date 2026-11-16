@@ -61,7 +61,7 @@
   <button
     type="button"
     class="ml-1 p-0.5 rounded text-slate-500 hover:text-blue-500 focus-visible:text-blue-500 cursor-pointer"
-    aria-label="Show how to drag the button"
+    aria-label="演示如何拖动按钮"
     aria-expanded={isOpen}
     aria-controls="bookmarklet-drag-preview"
     onclick={togglePinned}
@@ -84,7 +84,7 @@
           src={dragPoster}
           width="1152"
           height="722"
-          alt="Dragging the Songsterr Downloader button up into the browser's bookmarks bar"
+          alt="把 Songsterr Downloader 按钮拖到浏览器书签栏"
         />
       {:else}
         <video
@@ -97,7 +97,7 @@
           loop
           muted
           playsinline
-          aria-label="Dragging the Songsterr Downloader button up into the browser's bookmarks bar"
+          aria-label="把 Songsterr Downloader 按钮拖到浏览器书签栏"
         ></video>
       {/if}
       <span class="mt-1 block text-center text-xs text-slate-500">
