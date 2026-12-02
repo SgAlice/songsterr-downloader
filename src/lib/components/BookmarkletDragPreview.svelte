@@ -97,7 +97,7 @@
           loop
           muted
           playsinline
-          aria-label="把 Songsterr Downloader 按钮拖到浏览器书签栏"
+          aria-label="把 Songsterr Downloader 按钮拖到浏览器书签栏，然后在 Songsterr 曲谱页面点击该书签，即可打开歌曲并准备下载"
         ></video>
       {/if}
       <span class="mt-1 block text-center text-xs text-slate-500">
